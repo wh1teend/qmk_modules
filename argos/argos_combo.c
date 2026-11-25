@@ -42,6 +42,8 @@ void argos_combos_load_from_eeprom() {
 }
 
 void argos_combo_load_from_eeprom(uint8_t index) {
+    // index arrives over raw HID (argos_id_set_combo).
+    if (index >= ARGOS_COMBO_ENTRIES) return;
     uint16_t *keys = argos_combo_keys[index];
     argos_combos_QMK_data[index].keys = keys;
 

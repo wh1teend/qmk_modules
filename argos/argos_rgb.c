@@ -1,3 +1,4 @@
+#include <string.h>
 #include "argos_rgb.h"
 #include "argos.h"
 #include "transactions.h"
@@ -133,7 +134,11 @@ bool rgb_matrix_indicators_advanced_argos(uint8_t led_min, uint8_t led_max) {
  */
 void argos_rgb_get_layer_color(uint8_t layer, RGB *rgb) {
     // grab the first underglow LED of the layer
-    const uint16_t     index = layer * RGBLIGHT_LED_COUNT;
+    const uint32_t index = (uint32_t)layer * RGBLIGHT_LED_COUNT;
+    if (index >= ARGOS_RGB_MATRIX_ENTRIES) {
+        *rgb = (RGB){0, 0, 0};
+        return;
+    }
     const argos_rgb_t *entry = &argos_rgb_entries[index];
     *rgb                     = (RGB){entry->r, entry->g, entry->b};
 }
@@ -147,10 +152,17 @@ void argos_rgb_get_layer_color(uint8_t layer, RGB *rgb) {
 /*
     TODO: we don't need row and col here.
 */
+// Index into argos_rgb_entries for a host request, or ARGOS_RGB_MATRIX_ENTRIES when out of range.
+// Layer, index and offset arrive over raw HID, so the sum must not wrap or overrun the table.
+static uint16_t argos_rgb_key_index(uint8_t layer, uint8_t index, uint8_t offset) {
+    const uint32_t key_index = (uint32_t)layer * RGBLIGHT_LED_COUNT + index + offset;
+    return key_index < ARGOS_RGB_MATRIX_ENTRIES ? (uint16_t)key_index : ARGOS_RGB_MATRIX_ENTRIES;
+}
+
 void argos_rgb_set_led_at_position(uint8_t layer, uint8_t row, uint8_t col, uint8_t r, uint8_t g, uint8_t b, bool passthrough, bool on, bool custom, uint8_t offset, uint8_t index) {
     if (is_keyboard_master()) {
-        uint16_t baseIndex = layer * RGBLIGHT_LED_COUNT;
-        uint16_t keyIndex  = baseIndex + index + offset;
+        uint16_t keyIndex = argos_rgb_key_index(layer, index, offset);
+        if (keyIndex >= ARGOS_RGB_MATRIX_ENTRIES) return;
         argos_rgb_handle_set_led_at_position(keyIndex, r, g, b, passthrough, on, custom);
         // we need to send over: keyindex, r, g, b, passthrough, on, custom. uint16 + uint8, we'll send everything as uint16t to make it more simple.
         uint16_t data[] = {keyIndex, r, g, b, passthrough, on, custom};
@@ -160,6 +172,8 @@ void argos_rgb_set_led_at_position(uint8_t layer, uint8_t row, uint8_t col, uint
 }
 
 void argos_rgb_handle_set_led_at_position(uint16_t keyIndex, uint8_t r, uint8_t g, uint8_t b, bool passthrough, bool on, bool custom) {
+    // keyIndex also arrives from the other half (rgb_sync_handler).
+    if (keyIndex >= ARGOS_RGB_MATRIX_ENTRIES) return;
     argos_rgb_entries[keyIndex] = (argos_rgb_t){r, g, b, passthrough, on, custom};
     // TODO this is a lot of writes potentially
     argos_write_eeprom(ARGOS_OFFSET_RGB_MATRIX + keyIndex * sizeof(argos_rgb_t), &argos_rgb_entries[keyIndex], sizeof(argos_rgb_t));
@@ -167,25 +181,18 @@ void argos_rgb_handle_set_led_at_position(uint16_t keyIndex, uint8_t r, uint8_t 
 
 // secondary side
 void rgb_sync_handler(uint8_t initiator2target_buffer_size, const void *initiator2target_buffer, uint8_t target2initiator_buffer_size, void *target2initiator_buffer) {
-    if (!is_keyboard_master()) {
-        // TODO check data size
-        uint16_t *data        = (uint16_t *)initiator2target_buffer;
-        uint16_t  keyIndex    = data[0];
-        uint8_t   r           = data[1];
-        uint8_t   g           = data[2];
-        uint8_t   b           = data[3];
-        bool      passthrough = data[4];
-        bool      on          = data[5];
-        bool      custom      = data[6];
-        argos_rgb_handle_set_led_at_position(keyIndex, r, g, b, passthrough, on, custom);
-    }
+    uint16_t data[7];
+    // Exactly what argos_rgb_set_led_at_position() sends; the RPC buffer is a byte array, so copy it out.
+    if (is_keyboard_master() || initiator2target_buffer_size != sizeof(data)) return;
+    memcpy(data, initiator2target_buffer, sizeof(data));
+    argos_rgb_handle_set_led_at_position(data[0], data[1], data[2], data[3], data[4], data[5], data[6]);
 }
 
 // TODO function that reads the whole LED "keymap", just like the regular keymap. It means buffering etc :( my favourite
 
 void argos_rgb_get_led_at_position(argos_rgb_t *entry, uint8_t layer, uint8_t index, uint8_t offset) {
-    uint16_t baseIndex = layer * RGBLIGHT_LED_COUNT;
-    *entry             = argos_rgb_entries[baseIndex + index + offset];
+    const uint16_t keyIndex = argos_rgb_key_index(layer, index, offset);
+    *entry                  = keyIndex < ARGOS_RGB_MATRIX_ENTRIES ? argos_rgb_entries[keyIndex] : (argos_rgb_t){0};
 }
 
 #endif
